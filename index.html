@@ -247,8 +247,9 @@ footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line)
           <select id="sMonth"><option value="">Auto</option></select></div>
         <div class="field"><label class="label" for="sYear">Year</label><input type="number" id="sYear" placeholder="Auto" min="2020" max="2040"></div>
         <div class="field"><label class="label" for="sDom">Domicile</label><input id="sDom" maxlength="3" placeholder="Auto"></div>
-        <div class="field"><label class="label" for="sFf">Flights in date-format rows</label>
-          <select id="sFf"><option value="auto">Auto (deadhead on training days)</option><option value="operating">All operating</option><option value="deadhead">All deadhead</option></select></div>
+        <div class="field"><label class="label" for="sTt">Report time for Table B</label>
+          <select id="sTt"><option value="series">Where the duty series starts (FAA default)</option><option value="home">Domicile time</option></select></div>
+        <div class="field"><label class="label" for="sFf">Flights in date-format rows</label><select id="sFf"><option value="auto">Auto (deadhead on training days)</option><option value="operating">All operating</option><option value="deadhead">All deadhead</option></select></div>
         <div class="subhead label">Carry-in from before this schedule (optional, improves the rest and cumulative checks)</div>
         <div class="field"><label class="label" for="cRel">Last release before it</label><input type="datetime-local" id="cRel"></div>
         <div class="field"><label class="label" for="cF7">FDP hrs, prior 7 days</label><input type="number" id="cF7" min="0" step="0.1" placeholder="0"></div>
@@ -295,7 +296,7 @@ footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line)
       <div class="ref" style="margin-top:14px">
         <h3>14 CFR Part 117 (federal)</h3>
         <ul>
-          <li><b>&sect;117.13 Table B</b>: max FDP by report time (local time where the FDP starts) and number of operated segments. Deadhead legs aren't segments.</li>
+          <li><b>&sect;117.13 Table B</b>: max FDP by report time and number of operated segments. Report time is acclimated time: the local time where your duty series began (the FDPs between 30-hour breaks), or domicile time if you choose it under Settings. Deadhead legs aren't segments.</li>
           <li><b>&sect;117.11 Table A</b>: max flight time, 9:00 for reports 0500-1959, otherwise 8:00.</li>
           <li><b>&sect;117.25(e)</b>: 10 hours rest before any FDP or reserve, measured from release, with 8 hours of uninterrupted sleep opportunity.</li>
           <li><b>&sect;117.25(b)</b>: 30 consecutive hours free from all duty in the 168 hours before each FDP or reserve. Training counts as duty.</li>
@@ -324,7 +325,7 @@ footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line)
         <h3>Assumptions</h3>
         <ul>
           <li>Unaugmented, two-pilot crew (CRJ). Acclimated, since all domestic flying stays within 60&deg; of longitude.</li>
-          <li>Times on the schedule are local to each airport. Domicile time is used for calendar days and the 0200-0559 window.</li>
+          <li>Times on the schedule are local to each airport. Tables A and B use acclimated time, per the FAA's 2014 interpretations to ALPA and A4A. Domicile time is used for calendar days and the 0200-0559 window.</li>
           <li>Report and release come from the schedule's REPT and D-END lines when shown.</li>
           <li>Split duty, augmented crews and extensions (&sect;117.15, .17, .19) aren't modeled. Contract waivers aren't assumed.</li>
           <li>Without carry-in data, time before the first duty on the schedule is treated as free.</li>
@@ -474,7 +475,20 @@ function parseRoster(text, opt = {}) {
   // Year / month
   const now = new Date();
   const baseMonth = opt.month != null ? opt.month : (meta.month != null ? meta.month : (meta.updMonth != null ? meta.updMonth : now.getMonth()));
-  const year = opt.year || meta.year || now.getFullYear();
+  let year = opt.year || meta.year || null;
+  if (!year) {
+    // No year on the schedule: pick the nearby year whose weekdays match the DY column
+    let best = now.getFullYear(), bestHits = -1;
+    for (const cy of [now.getFullYear(), now.getFullYear() + 1, now.getFullYear() - 1]) {
+      let hits = 0, tm = baseMonth, tday = null, ty = cy;
+      for (const r of rows) {
+        if (r.t === "trip") { tm = r.mon; tday = r.day; ty = cy + (r.mon - baseMonth > 6 ? -1 : baseMonth - r.mon > 6 ? 1 : 0); }
+        else if (r.t === "leg" && !r.date) { const m = tm + (tday != null && r.dom < tday ? 1 : 0); if (DOW2[new Date(Date.UTC(ty, m, r.dom)).getUTCDay()] === r.dow) hits++; }
+      }
+      if (hits > bestHits) { best = cy; bestHits = hits; }
+    }
+    year = best;
+  }
   meta.rosterMonth = baseMonth; meta.rosterYear = year;
 
   // Domicile
@@ -647,14 +661,25 @@ function evaluate(parsed, carry = {}) {
   const rosterStart = duties[0].reportUtc;
   const busy = duties.filter((d) => d.countsAsDuty).map((d) => [d.reportUtc, d.releaseUtc]);
   if (lastRelease) busy.unshift([-Infinity, lastRelease]);
+  // Acclimated time for Tables A and B (FAA interpretations to ALPA/A4A, 2014): the local time where the
+  // FDP series began (a series = the FDPs between 30-hour breaks), or domicile time if the airline designates it.
+  let seriesTz = null;
+  duties.forEach((d, i) => {
+    const pv = duties.slice(0, i).reverse().find((x) => x.countsAsDuty);
+    const gap = pv ? d.reportUtc - pv.releaseUtc : (lastRelease != null ? d.reportUtc - lastRelease : Infinity);
+    if (seriesTz == null || gap >= 30 * H) seriesTz = d.reportTz;
+    d.acclTz = carry.tableTime === "home" ? domTz : seriesTz;
+  });
 
   duties.forEach((d, i) => {
     const c = (d.checks = []);
     const prev = duties.slice(0, i).reverse().find((x) => x.countsAsDuty);
     const prevRel = prev ? prev.releaseUtc : lastRelease;
     d.restBefore = prevRel != null ? d.reportUtc - prevRel : null;
-    const repLocal = parts(d.reportUtc, d.reportTz);
+    const repLocal = parts(d.reportUtc, d.acclTz);
+    const repStn = parts(d.reportUtc, d.reportTz);
     d.reportHourLocal = repLocal.h;
+    const accNote = d.acclTz !== d.reportTz ? ` (acclimated time; ${pad(repStn.h)}${pad(repStn.mi)} local)` : "";
     const needs117Rest = d.isFDP || d.kind === "scr" || d.kind === "ready";
 
     // --- 117.25(e) rest
@@ -681,9 +706,9 @@ function evaluate(parsed, carry = {}) {
       const lim = tableB(repLocal.h, d.segments) * H;
       d.fdpLimit = lim;
       const row = tableBRowLabel(repLocal.h);
-      if (d.fdpMs > lim) chk(c, "fail", "far", "§117.13 Table B", `FDP ${dur(d.fdpMs)} exceeds the ${dur(lim)} limit for a ${pad(repLocal.h)}${pad(repLocal.mi)} report with ${d.segments} segment${d.segments > 1 ? "s" : ""}.`, { value: d.fdpMs, limit: lim });
-      else if (lim - d.fdpMs < 30 * MIN) chk(c, "warn", "far", "§117.13 Table B", `FDP ${dur(d.fdpMs)} is within 30 min of the ${dur(lim)} limit (report ${pad(repLocal.h)}${pad(repLocal.mi)}, ${d.segments} seg). A delay before takeoff would need a §117.19 extension.`, { value: d.fdpMs, limit: lim });
-      else chk(c, "ok", "far", "§117.13 Table B", `FDP ${dur(d.fdpMs)} of ${dur(lim)} allowed (report row ${row}, ${d.segments} seg).`, { value: d.fdpMs, limit: lim });
+      if (d.fdpMs > lim) chk(c, "fail", "far", "§117.13 Table B", `FDP ${dur(d.fdpMs)} exceeds the ${dur(lim)} limit for a ${pad(repLocal.h)}${pad(repLocal.mi)}${accNote} report with ${d.segments} segment${d.segments > 1 ? "s" : ""}.`, { value: d.fdpMs, limit: lim });
+      else if (lim - d.fdpMs < 30 * MIN) chk(c, "warn", "far", "§117.13 Table B", `FDP ${dur(d.fdpMs)} is within 30 min of the ${dur(lim)} limit (report ${pad(repLocal.h)}${pad(repLocal.mi)}${accNote}, ${d.segments} seg). A delay before takeoff would need a §117.19 extension.`, { value: d.fdpMs, limit: lim });
+      else chk(c, "ok", "far", "§117.13 Table B", `FDP ${dur(d.fdpMs)} of ${dur(lim)} allowed (report ${pad(repLocal.h)}${pad(repLocal.mi)}${accNote}, row ${row}, ${d.segments} seg).`, { value: d.fdpMs, limit: lim });
       const ftl = tableA(repLocal.h) * H;
       d.flightLimit = ftl;
       if (d.flightMs > ftl) chk(c, "fail", "far", "§117.11 Table A", `Flight time ${dur(d.flightMs)} exceeds ${dur(ftl)} for this report time.`);
@@ -904,7 +929,7 @@ document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () 
 /* ---------- Settings ---------- */
 const sMonth = $("#sMonth");
 MONTHS.forEach((m, i) => sMonth.insertAdjacentHTML("beforeend", `<option value="${i}">${m}</option>`));
-const SETTINGS = ["sMonth", "sYear", "sDom", "sFf", "cRel", "cF7", "cF28", "cT28"];
+const SETTINGS = ["sMonth", "sYear", "sDom", "sFf", "sTt", "cRel", "cF7", "cF28", "cT28"];
 const savedSettings = load("settings", {});
 SETTINGS.forEach((id) => { if (savedSettings[id] != null) $("#" + id).value = savedSettings[id]; $("#" + id).addEventListener("change", () => { saveSettings(); analyze(); }); });
 function saveSettings() { const o = {}; SETTINGS.forEach((id) => (o[id] = $("#" + id).value)); store("settings", o); }
@@ -932,6 +957,7 @@ function analyze(scroll) {
     const [d, t] = $("#cRel").value.split("T"); const [Y, M, D] = d.split("-").map(Number); const [h, mi] = t.split(":").map(Number);
     carry.lastRelease = localToUtc(Y, M - 1, D, h, mi, parsed.meta.domTz);
   }
+  carry.tableTime = $("#sTt").value || "series";
   carry.fdp7 = +$("#cF7").value || 0; carry.fdp28 = +$("#cF28").value || 0; carry.flt28 = +$("#cT28").value || 0;
   const res = evaluate(parsed, carry);
   last = { parsed, res };
