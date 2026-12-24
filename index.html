@@ -87,6 +87,12 @@ details.settings .fields { margin-top: 12px }
 .verdict.ok .badge { background: var(--ok) } .verdict.warn .badge { background: var(--warn) } .verdict.fail .badge { background: var(--fail) }
 .verdict h2 { font-size: 30px; line-height: 1.1 }
 .verdict p { margin: 6px 0 0; color: var(--muted) }
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 14px }
+.half { border: 1px solid var(--line); border-left-width: 4px; border-radius: 8px; padding: 10px 12px; background: var(--surface-2); display: flex; flex-direction: column; gap: 2px; min-width: 0 }
+.half.ok { border-left-color: var(--ok) } .half.warn { border-left-color: var(--warn) } .half.fail { border-left-color: var(--fail) } .half.na { border-left-color: var(--travel) }
+.half b { font-family: var(--font-display); font-size: 22px; font-weight: 700; line-height: 1.1 }
+.half.ok b { color: var(--ok) } .half.warn b { color: var(--warn) } .half.fail b { color: var(--fail) } .half.na b { color: var(--muted) }
+.half small { color: var(--muted); font-size: 13px }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px }
 .chip { font-family: var(--font-mono); font-size: 12px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2) }
 .chip b { font-weight: 600 }
@@ -899,6 +905,12 @@ function evaluate(parsed, carry = {}) {
     warn: all.filter((x) => x.sev === "warn").length,
     farFail: all.filter((x) => x.sev === "fail" && x.src === "far").length,
     cbaFail: all.filter((x) => x.sev === "fail" && x.src === "cba").length,
+    farWarn: all.filter((x) => x.sev === "warn" && x.src === "far").length,
+    cbaWarn: all.filter((x) => x.sev === "warn" && x.src === "cba").length,
+    farChecks: all.filter((x) => x.src === "far").length,
+    cbaChecks: all.filter((x) => x.src === "cba").length,
+    farRules: [...new Set(all.filter((x) => x.sev === "fail" && x.src === "far").map((x) => x.rule))],
+    cbaRules: [...new Set(all.filter((x) => x.sev === "fail" && x.src === "cba").map((x) => x.rule))],
     fdpCount: fdps.length, trainCount: duties.filter((d) => d.isTraining).length
   };
   duties.forEach((d) => { d.worst = d.checks.some((x) => x.sev === "fail") ? "fail" : d.checks.some((x) => x.sev === "warn") ? "warn" : "ok"; });
@@ -990,15 +1002,22 @@ function render(parsed, res) {
     const bits = [];
     if (S.farFail) bits.push(`${S.farFail} Part 117 problem${S.farFail > 1 ? "s" : ""}`);
     if (S.cbaFail) bits.push(`${S.cbaFail} contract problem${S.cbaFail > 1 ? "s" : ""}`);
-    head = bits.join(" and "); sub = "This schedule can't be flown as written without a change or a waiver. Details are marked in red below.";
+    head = bits.join(" and "); sub = S.farFail ? "Part 117 problems can't be waived, so the schedule has to change. Details are marked in red below." : "Nothing breaks Part 117. Contract problems may be waivable by you or grievable. Details are marked in red below.";
   } else if (S.warn) {
     head = "Legal, with items to watch"; sub = "Nothing breaks Part 117 or the contract, but some duties run close to a limit.";
   } else {
     head = "Legal under Part 117 and the contract"; sub = "Every duty period, rest period and cumulative limit checks out.";
   }
   const fdpNote = S.fdpCount ? `${S.fdpCount} flight duty period${S.fdpCount > 1 ? "s" : ""}` : "No flight duty periods (Part 117 FDP limits don't apply to ground training)";
+  const half = (name, fails, warns, n, rules) => {
+    const st = !n ? "na" : fails ? "fail" : warns ? "warn" : "ok";
+    const word = { na: "Nothing to check", fail: "Not legal", warn: "Legal, close to a limit", ok: "Legal" }[st];
+    const note = !n ? "No flight duty or reserve on this schedule" : fails ? `${fails} problem${fails > 1 ? "s" : ""}: ${rules.join(", ")}` : warns ? `${warns} caution${warns > 1 ? "s" : ""}, ${n} checks run` : `All ${n} checks passed`;
+    return `<div class="half ${st}"><span class="label">${name}</span><b>${word}</b><small>${esc(note)}</small></div>`;
+  };
+  const splitHtml = `<div class="split">${half("FAA Part 117", S.farFail, S.farWarn, S.farChecks, S.farRules)}${half("PSA/ALPA contract", S.cbaFail, S.cbaWarn, S.cbaChecks, S.cbaRules)}</div>`;
   vc.innerHTML = `<div class="verdict ${cls}"><div class="badge">${cls === "ok" ? "Legal" : cls === "warn" ? "Watch" : "Not legal"}</div>
-    <div><div class="label">${esc(mName)} &middot; domicile ${esc(meta.domicile)}</div><h2>${esc(head)}</h2><p>${esc(sub)}</p>
+    <div><div class="label">${esc(mName)} &middot; domicile ${esc(meta.domicile)}</div><h2>${esc(head)}</h2><p>${esc(sub)}</p>${splitHtml}
     <div class="chips"><span class="chip"><b>${duties.length}</b> duty periods</span><span class="chip">${esc(fdpNote)}</span>${S.trainCount ? `<span class="chip"><b>${S.trainCount}</b> training days</span>` : ""}<span class="chip"><b>${res.offDays.length}</b> days off</span></div>
     ${warnings.length ? `<div class="warnings"><strong>Check these before relying on the result</strong><ul>${warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul></div>` : ""}</div></div>`;
 
